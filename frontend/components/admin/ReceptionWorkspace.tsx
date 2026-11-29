@@ -23,6 +23,7 @@ import { StageCompletionSummary } from './StageCompletionSummary';
 import { ActivityTimeline } from '@/components/ActivityTimeline';
 import { QuoteRequestEvidence } from '@/components/QuoteRequestEvidence';
 import { ReceptionOverview, type ReceptionHQ } from './ReceptionOverview';
+import { EmailDeliveryTasks } from './EmailDeliveryTasks';
 import { ProposalReadView } from './ProposalReadView';
 import { ArrowLeft, Plus, LayoutDashboard } from 'lucide-react';
 import { useReceptionEdit } from '@/hooks/useReceptionEdit';
@@ -106,6 +107,7 @@ export function ReceptionWorkspace() {
   useEffect(() => { setReference(new URLSearchParams(window.location.search).get('pedido') || ''); }, []);
   useEffect(() => {
     if (loading || !allowed) return;
+    if (task === 'email_failures') { setQueueLoading(false); return; }
     let active = true; setQueueLoading(true);
     const query = new URLSearchParams({ operational_state: state, hq: '1', page_size: String(QUEUE_PAGE_SIZE) });
     if (task !== 'all') query.set('task', task);
@@ -237,8 +239,10 @@ export function ReceptionWorkspace() {
     <section aria-label="Mesa de trabalho da Recepção" className="desk-reception-unit overflow-hidden rounded-2xl border">
     {!detailOpen ? <>
       <ReceptionFilters search={search} state={state} task={task} busy={busy || lease.pending} dirty={dirty || followUpDirty} onSearch={setSearch} onState={(value) => { setState(value); setTask('all'); }} onTask={chooseTask} onRefresh={() => { setError(''); setTick((value) => value + 1); }} />
-      <ReceptionQueue rows={rows} count={count} loading={queueLoading} busy={busy || lease.pending} task={task} onOpen={openCase} />
-      <ReceptionPagination page={pageNumber} pageSize={QUEUE_PAGE_SIZE} count={count} shown={rows.length} hasNext={Boolean(next)} loading={queueLoading} busy={busy || lease.pending} onPage={(value) => { if (busy || lease.pending || queueLoading) return; setRows([]); setNext(null); setQueueLoading(true); setPageNumber(value); }} />
+      {task === 'email_failures' ? <EmailDeliveryTasks refreshKey={tick} onBusyChange={setBusy} onChanged={() => setTick((value) => value + 1)} /> : <>
+        <ReceptionQueue rows={rows} count={count} loading={queueLoading} busy={busy || lease.pending} task={task} onOpen={openCase} />
+        <ReceptionPagination page={pageNumber} pageSize={QUEUE_PAGE_SIZE} count={count} shown={rows.length} hasNext={Boolean(next)} loading={queueLoading} busy={busy || lease.pending} onPage={(value) => { if (busy || lease.pending || queueLoading) return; setRows([]); setNext(null); setQueueLoading(true); setPageNumber(value); }} />
+      </>}
     </> : <>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 lg:px-5">
         <button ref={backButton} type="button" disabled={busy || lease.pending} onClick={backToList} className="inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-brand-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-700 disabled:opacity-50"><ArrowLeft aria-hidden="true" className="h-4 w-4" />Voltar à lista</button>

@@ -5,6 +5,7 @@ import { ArrowRight, CalendarDays, Clock3, MessagesSquare, Zap } from 'lucide-re
 export type ReceptionHQ = { counts: Record<string, number>; unassigned_team: number; scope: string; updated_at: string };
 export const taskLabels: Record<string, string> = {
   all: 'Todos os trabalhos', new: 'Novos pedidos', briefing: 'Completar briefing', proposal: 'Preparar / corrigir proposta',
+  email_failures: 'Emails por entregar',
   send: 'Prontas para enviar', delivery: 'Coordenar entrega', review: 'Propostas guardadas (fluxo anterior)', client: 'Com o cliente',
   production: 'Com Operações · Arte e produção', handover: 'Confirmar ordem de produção', messages: 'Conversas por responder',
   urgent: 'Pedidos urgentes', overdue: 'Compromissos em atraso', today: 'Agenda de hoje',
@@ -15,7 +16,7 @@ export const taskLabels: Record<string, string> = {
 const sections = [
   { title: 'Agora', question: 'O que precisa da minha atenção?', icon: Zap,
     tasks: [ ['new', 'Novos pedidos'], ['expired', 'Propostas expiradas'], ['overdue', 'Compromissos por resolver'], ['at_risk', 'Pedidos em risco'], ['messages', 'Conversas por responder'],
-      ['briefing', 'Briefings por completar'], ['proposal', 'Propostas por preparar / corrigir'], ['send', 'Propostas prontas para enviar'] ] },
+      ['email_failures', 'Emails por entregar'], ['briefing', 'Briefings por completar'], ['proposal', 'Propostas por preparar / corrigir'], ['send', 'Propostas prontas para enviar'] ] },
   { title: 'Dia da recepção', question: 'O que temos marcado para hoje?', icon: CalendarDays,
     tasks: [ ['today', 'Pedidos com compromisso hoje'], ['followup', 'Seguimentos a fazer'], ['delivery_today', 'Entregas / levantamentos hoje'] ] },
   { title: 'A acompanhar', question: 'De quem estamos à espera?', icon: Clock3,

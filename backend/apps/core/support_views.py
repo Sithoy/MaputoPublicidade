@@ -117,7 +117,17 @@ class MessageSerializer(serializers.ModelSerializer):
     def get_email_headers(self, obj):
         # Incoming email metadata is never exposed to BrandDesk clients.
         request = self.context.get('request')
-        return {key: obj.email_headers.get(key) for key in ['from', 'to', 'cc', 'signature', 'sent_by', 'prepared_by', 'prepared_by_name', 'has_attachments']} if request and request.user.is_staff and obj.source == 'email' else None
+        if not request or not request.user.is_staff or obj.source != 'email':
+            return None
+        result = {key: obj.email_headers.get(key) for key in ['from', 'to', 'cc', 'signature', 'sent_by', 'prepared_by', 'prepared_by_name', 'has_attachments']}
+        for key, fields in {
+            'delivery_report': ('kind', 'reason', 'status_code'),
+            'delivery_issue': ('kind', 'reason', 'pending', 'resolved_at'),
+        }.items():
+            value = obj.email_headers.get(key)
+            if isinstance(value, dict):
+                result[key] = {field: value[field] for field in fields if field in value}
+        return result
     attachment = serializers.SerializerMethodField()
     template = serializers.SerializerMethodField()
 

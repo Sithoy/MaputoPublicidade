@@ -13,6 +13,8 @@ describe('Reception agenda', () => {
     expect(onTask).toHaveBeenCalledWith('today');
     fireEvent.click(screen.getByRole('button', { name: /Seguimentos a fazer/ }));
     expect(onTask).toHaveBeenCalledWith('followup');
+    fireEvent.click(screen.getByRole('button', { name: /Emails por entregar/ }));
+    expect(onTask).toHaveBeenCalledWith('email_failures');
     expect(screen.getByText(/não transforma a data pretendida/)).toBeInTheDocument();
   });
   it('shows unavailable counts as unknown, not a fabricated zero', () => {

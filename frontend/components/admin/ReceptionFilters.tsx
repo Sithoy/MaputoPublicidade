@@ -3,7 +3,7 @@
 import { RefreshCw, Search } from 'lucide-react';
 import { taskLabels } from './ReceptionOverview';
 
-const stages = ['all', 'new', 'briefing', 'proposal', 'send', 'client', 'handover', 'production', 'delivery', 'urgent', 'followup', 'delivery_today'];
+const stages = ['all', 'new', 'briefing', 'proposal', 'send', 'client', 'handover', 'production', 'delivery', 'urgent', 'followup', 'delivery_today', 'email_failures'];
 const shortcuts = [['all', 'Todos'], ['today', 'Hoje'], ['expired', 'Propostas expiradas'], ['overdue', 'Em atraso'], ['at_risk', 'Em risco'], ['messages', 'Por responder']];
 export function ReceptionFilters({ search, state, task, busy, dirty, onSearch, onState, onTask, onRefresh }: {
   search: string; state: string; task: string; busy: boolean; dirty: boolean;
