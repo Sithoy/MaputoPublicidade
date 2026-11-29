@@ -46,6 +46,62 @@ def get_draft(conversation):
 
 
 class EmailWorkspaceMixin:
+    @action(detail=False, methods=['get'], url_path='email-failures')
+    def email_failures(self, request):
+        if not request.user.is_staff:
+            raise PermissionDenied()
+        from .email_delivery import report_scope
+        conversations = self.get_queryset()
+        if request.query_params.get('conversation_id'):
+            conversations = conversations.filter(pk=serializers.IntegerField(min_value=1).run_validation(request.query_params['conversation_id']))
+        reports = report_scope(conversations).select_related('conversation__quote', 'conversation__order', 'conversation__invoice').order_by('-created_at', '-pk')
+        self.paginator.page_size = 10
+        page = self.paginate_queryset(reports)
+        return self.get_paginated_response([{
+            'id': row.pk, 'conversation_id': row.conversation_id,
+            'subject': row.email_headers['delivery_issue'].get('original_subject') or row.conversation.subject,
+            'client': row.conversation.contact_name or row.conversation.contact_email,
+            'created_at': row.created_at, 'issue': row.email_headers['delivery_issue'],
+            'reference': self.get_serializer(row.conversation).data.get('context'),
+        } for row in page])
+
+    @action(detail=True, methods=['post'], url_path='email-delivery-resolve')
+    @transaction.atomic
+    def email_delivery_resolve(self, request, pk=None):
+        conversation = self.email_conversation()
+        from django.utils import timezone
+
+        from .email_delivery import pending_reports
+        report_id = serializers.IntegerField(min_value=1).run_validation(request.data.get('report_id'))
+        outcome = serializers.ChoiceField(choices=['corrected_address', 'resent', 'alternative', 'reviewed']).run_validation(request.data.get('outcome'))
+        note = serializers.CharField(min_length=5, max_length=1000).run_validation(request.data.get('note'))
+        message = pending_reports().select_for_update().filter(pk=report_id, conversation=conversation).first()
+        if not message:
+            raise serializers.ValidationError('Pendência indisponível ou já tratada. Atualize a lista.')
+        if outcome == 'corrected_address':
+            if not message.email_headers['delivery_issue'].get('matched'):
+                raise serializers.ValidationError('Identifique o atendimento original antes de corrigir o contacto.')
+            value = serializers.EmailField().run_validation(request.data.get('address'))
+            from .models import SupportConversation
+            conversation = SupportConversation.objects.select_for_update().get(pk=conversation.pk)
+            if conversation.messages.filter(is_staff=True, source='email', delivery_status='unconfirmed').exists():
+                raise DraftConflict('Verifique o envio não confirmado antes de alterar o destinatário.')
+            draft = EmailDraft.objects.select_for_update().filter(conversation=conversation).first()
+            if draft:
+                if draft.send_state != 'idle':
+                    raise DraftConflict('Verifique o envio em curso antes de alterar o destinatário.')
+                # Invalidate any review prepared for the previous recipient, retaining the text.
+                draft.version += 1
+                draft.request_id = uuid.uuid4()
+                draft.save(update_fields=['version', 'request_id', 'updated_at'])
+            conversation.contact_email = value.lower()
+            conversation.save(update_fields=['contact_email', 'updated_at'])
+        report = {**message.email_headers['delivery_issue'], 'pending': False, 'outcome': outcome,
+                  'note': note, 'resolved_by': request.user.pk, 'resolved_at': timezone.now().isoformat()}
+        message.email_headers = {**message.email_headers, 'delivery_issue': report}
+        message.save(update_fields=['email_headers'])
+        return Response({'detail': 'Seguimento registado. Nenhum email foi reenviado nem marcado como entregue.'})
+
     def email_conversation(self):
         conversation = self.get_object()
         if not self.request.user.is_staff or conversation.channel != 'email':

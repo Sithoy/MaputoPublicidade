@@ -227,6 +227,8 @@ class ReceptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewset
             Q(quote__in=work) | Q(order__quote__in=work)
         )
         counts["messages"] = conversations.count()
+        from .email_delivery import pending_reports
+        counts['email_failures'] = pending_reports().count() if has_staff_capability(request.user, StaffCapability.MANAGE_SUPPORT) else 0
         counts["messages_general"] = SupportConversation.objects.filter(
             status="awaiting_team", quote__isnull=True, order__isnull=True, invoice__isnull=True
         ).count()

@@ -13,6 +13,7 @@ from django.utils.html import strip_tags
 from rest_framework.exceptions import ValidationError
 
 from .email_connection import cipher
+from .email_delivery import bounce_candidate, match_report, parse_report, register_report
 from .email_text import email_text
 from .models import EmailConnection, SupportConversation, SupportMessage
 from .zoho_oauth import decrypt, provider
@@ -142,15 +143,32 @@ def sync_mail():
             if str(row.get('hasAttachment', '0')) == '1':
                 body += '\n\n[Este email contém anexos. Consulte os anexos na caixa Zoho.]'
             subject = strip_tags(str(row.get('subject', 'Sem assunto')))[:160] or 'Sem assunto'
+            report = None
+            outbound = None
+            if bounce_candidate(sender, subject):
+                try:
+                    original = provider('GET', f'https://mail.zoho.com/api/accounts/{config.oauth_account_id}/messages/{message_id}/originalmessage', headers=auth)
+                    report = parse_report(original.get('data', {}).get('content', ''))
+                except (ValidationError, ValueError, TypeError, RecursionError):
+                    pass  # Preserve the email for manual review if MIME retrieval fails.
+                if not report:
+                    report = {'kind': 'unverified', 'recipient': '', 'status_code': '',
+                              'reason': 'Possível devolução: verificar o aviso no Zoho e identificar o envio.',
+                              'pending': True, 'original_message_id': '', 'recipients': []}
+                outbound = match_report(report, received)
             thread_key = hashlib.sha256((config.oauth_account_id + ':' + str(row.get('threadId') or message_id) + ':' + sender).encode()).hexdigest()
             with transaction.atomic():
                 current = EmailConnection.objects.select_for_update().get(pk=1)
                 if not current.receiving_enabled or current.oauth_refresh != config.oauth_refresh or current.receiving_since != config.receiving_since:
                     raise ValidationError('A ligação mudou. Atualize novamente.')
-                conversation, _ = SupportConversation.objects.get_or_create(email_thread_key=thread_key, defaults={
-                    'channel': 'email', 'contact_email': sender, 'contact_name': strip_tags(str(row.get('sender', '')))[:160],
-                    'subject': subject,
-                })
+                if outbound:
+                    # The report belongs beside the source email, not in a daemon/client thread.
+                    conversation = outbound.conversation
+                else:
+                    conversation, _ = SupportConversation.objects.get_or_create(email_thread_key=thread_key, defaults={
+                        'channel': 'email', 'contact_email': sender, 'contact_name': strip_tags(str(row.get('sender', '')))[:160],
+                        'subject': subject,
+                    })
                 message, created = SupportMessage.objects.get_or_create(email_id=external_id, defaults={
                     'conversation': conversation, 'sender': None, 'is_staff': False, 'source': 'email',
                     'body': body or '[Email sem conteúdo textual]', 'delivery_status': 'received',
@@ -158,13 +176,16 @@ def sync_mail():
                     'email_headers': {'from': sender, 'to': str(row.get('toAddress', ''))[:1000], 'cc': str(row.get('ccAddress', ''))[:1000], 'folder_id': folder_id, 'has_attachments': str(row.get('hasAttachment', '0')) == '1'},
                 })
                 if created:
+                    notify = register_report(message, report, outbound) if report else True
                     SupportMessage.objects.filter(pk=message.pk).update(created_at=received)
-                    conversation.status = 'awaiting_team'
-                    conversation.email_stage = 'new'
+                    if notify:
+                        conversation.status = 'awaiting_team'
+                        conversation.email_stage = 'new'
                     conversation.last_inbound_at = received
                     conversation.save(update_fields=['status', 'email_stage', 'last_inbound_at', 'updated_at'])
                     from .support_views import notify_message
-                    notify_message(conversation, None)
+                    if notify:
+                        notify_message(conversation, None)
                     imported += 1
         more = len(rows) == 5 and not stopped
         with transaction.atomic():
@@ -199,7 +220,7 @@ def send_reply(conversation, sender, body, request_id, *, subject=None, rendered
             if previous.delivery_status == 'accepted':
                 return previous
             raise ValidationError('Envio não confirmado. Verifique a caixa Zoho antes de tentar novamente.')
-        original = conversation.messages.filter(source='email', is_staff=False, email_id__isnull=False).order_by('-created_at', '-id').first()
+        original = conversation.messages.filter(source='email', is_staff=False, email_id__isnull=False).exclude(email_headers__has_key='delivery_issue').order_by('-created_at', '-id').first()
         from apps.quotes.client_proposal import validate_proposal_email
         proposal_email = validate_proposal_email(conversation, files or [], body)
         from .review_sharing import validate_artwork_links
@@ -217,9 +238,33 @@ def send_reply(conversation, sender, body, request_id, *, subject=None, rendered
             file.save(update_fields=['message'])
     if rendered_body is None:
         rendered_body = body + '\n\n' + '\n'.join(signature[key] for key in ['staff_name', 'staff_title', 'name', 'email', 'phone', 'address'])
-    send(config, subject, rendered_body, [conversation.contact_email], reply_id=original.email_id.split(':')[1] if original else None, mail_format=mail_format, files=files)
-    message.delivery_status = 'accepted'
-    message.save(update_fields=['delivery_status'])
+    source_address = original.email_headers.get('from') if original else ''
+    corrected = not source_address and conversation.messages.filter(email_headers__delivery_issue__outcome='corrected_address').exists()
+    native_reply = original and (source_address == conversation.contact_email or (not source_address and not corrected))
+    receipt = send(config, subject, rendered_body, [conversation.contact_email], reply_id=original.email_id.split(':')[1] if native_reply else None, mail_format=mail_format, files=files)
+    # Provider acceptance is not delivery. Capture the RFC id for later DSN correlation.
+    from email import policy
+    from email.parser import Parser
+
+    from .email_delivery import message_identifier
+    data = receipt.get('data', {}) if isinstance(receipt, dict) else {}
+    provider_id = str(data.get('messageId', '')) if isinstance(data, dict) else ''
+    rfc_id = ''
+    if provider_id.isdigit():
+        try:
+            sent = provider('GET', f'https://mail.zoho.com/api/accounts/{config.oauth_account_id}/messages/{provider_id}/originalmessage', headers=headers(config))
+            raw = sent.get('data', {}).get('content', '')
+            if isinstance(raw, str):
+                # Large sent attachments must not prevent identifying their delivery reports.
+                rfc_id = message_identifier(Parser(policy=policy.default).parsestr(raw[:65536], headersonly=True).get('Message-ID'))
+        except (ValidationError, ValueError, TypeError, RecursionError):
+            pass  # An optional receipt lookup must never make an accepted send retryable.
+    with transaction.atomic():
+        message = SupportMessage.objects.select_for_update().get(pk=message.pk)
+        if message.delivery_status == 'unconfirmed':
+            message.delivery_status = 'accepted'
+        message.email_headers = {**message.email_headers, 'zoho_message_id': provider_id, 'rfc_message_id': rfc_id}
+        message.save(update_fields=['delivery_status', 'email_headers'])
     # Do not turn a new incoming email into "waiting" if it arrived during sending.
     with transaction.atomic():
         conversation = SupportConversation.objects.select_for_update().get(pk=conversation.pk)

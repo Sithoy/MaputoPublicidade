@@ -11,6 +11,7 @@ beforeEach(() => {
   stored = { ...original }; vi.clearAllMocks();
   vi.mocked(fetchWithAuth).mockImplementation(async (path, options) => {
     const data = options?.body ? JSON.parse(String(options.body)) : {};
+    if (path.includes('/email-failures/')) return { results: [], count: 0, next: null };
     if (path.endsWith('/sync/')) return { active: true, imported: 0, more: false };
     if (path.endsWith('/email-models/')) return { models: [{ key: 'received', name: 'Receção do pedido', subject: 'Recebemos o pedido MP-0001-2026', body: 'Olá. Obrigado pelo seu pedido.', missing: [] }] };
     if (path.endsWith('/email-draft/')) { if (options?.method === 'PATCH') stored = { ...stored, ...data, version: stored.version + 1, updated_by: 'Recepção MP' }; return { ...stored }; }
