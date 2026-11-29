@@ -95,8 +95,12 @@ def register_report(message, report, outbound):
     if outbound:
         # Lock the source send to serialize duplicate imports for the same delivery attempt.
         outbound = SupportMessage.objects.select_for_update().get(pk=outbound.pk)
-        previous = SupportMessage.objects.filter(source='email', is_staff=False,
-            email_headers__delivery_issue__outbound_id=outbound.pk).exclude(pk=message.pk).first()
+        previous_reports = SupportMessage.objects.filter(source='email', is_staff=False,
+            email_headers__delivery_issue__outbound_id=outbound.pk).exclude(pk=message.pk)
+        # Resolve against the active canonical task, never a newer duplicate notice.
+        previous = (previous_reports.filter(email_headers__delivery_issue__pending=True).order_by('pk').first()
+                    or previous_reports.filter(email_headers__delivery_issue__kind='failed').order_by('pk').first()
+                    or previous_reports.order_by('pk').first())
         if previous and not (previous.email_headers['delivery_issue'].get('kind') == 'delayed'
                              and report['kind'] == 'failed' and not previous.email_headers['delivery_issue'].get('pending')):
             previous_issue = previous.email_headers['delivery_issue']

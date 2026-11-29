@@ -129,6 +129,8 @@ def test_duplicate_reports_create_one_task_and_delay_can_become_failure(sent):
     with transaction.atomic():
         first = SupportMessage.objects.create(conversation=sent.conversation, source='email', body='Notice')
         register_report(first, parse_report(dsn('delayed', '4.2.2')), sent)
+        duplicate = SupportMessage.objects.create(conversation=sent.conversation, source='email', body='Repeated delay')
+        assert register_report(duplicate, parse_report(dsn('delayed', '4.2.2')), sent) is False
         second = SupportMessage.objects.create(conversation=sent.conversation, source='email', body='Final notice')
         assert register_report(second, parse_report(dsn()), sent) is False
     assert pending_reports().count() == 1
@@ -165,6 +167,13 @@ def test_staff_tasks_resolution_and_permissions(staff_client, staff_user, authen
     page = staff_client.get(base + 'email-failures/').data
     assert page['count'] == 1 and page['results'][0]['id'] == message.pk
     assert staff_client.get('/api/reception/hq/').data['counts']['email_failures'] == 1
+    history = staff_client.get(f'{base}{sent.conversation_id}/messages/').data['results']
+    incoming = next(row for row in history if row['id'] == message.pk)
+    outgoing = next(row for row in history if row['id'] == sent.pk)
+    assert incoming['email_headers']['delivery_issue']['kind'] == 'failed'
+    assert outgoing['email_headers']['delivery_report']['status_code'] == '5.1.1'
+    assert 'original_message_id' not in incoming['email_headers']['delivery_issue']
+    assert 'rfc_message_id' not in outgoing['email_headers']
     wrong = SupportConversation.objects.create(channel='email', contact_email='other@example.com', subject='Other')
     payload = {'report_id': message.pk, 'outcome': 'corrected_address', 'address': 'corrected@example.com', 'note': 'Confirmado por telefone.'}
     draft = EmailDraft.objects.create(conversation=sent.conversation, subject='Proposta', body='Texto preservado', version=3)
@@ -179,6 +188,8 @@ def test_staff_tasks_resolution_and_permissions(staff_client, staff_user, authen
     assert draft.version == 4 and draft.body == 'Texto preservado'
     message.refresh_from_db()
     assert message.email_headers['delivery_issue']['resolved_by'] == staff_user.pk
+    history = staff_client.get(f'{base}{sent.conversation_id}/messages/').data['results']
+    assert next(row for row in history if row['id'] == message.pk)['email_headers']['delivery_issue']['resolved_at']
     staff_user.profile.staff_role = StaffRole.PRODUCTION
     staff_user.profile.save()
     assert staff_client.get(base + 'email-failures/').status_code == 403
