@@ -6,6 +6,14 @@ delivery-status report; normal client correspondence is unchanged. Sync still
 runs when the email workspace is open. No background scheduler or automatic
 resending is introduced, and previously imported notices are not backfilled.
 
+Zoho reports may use SMTP status codes such as 550/450 instead of enhanced
+5.x.x/4.x.x codes, and text/rfc822 originals with indented, Unicode-separated
+headers. These are supported without searching the message body for identifiers.
+An explicitly authorized staff repair can reprocess an unresolved unverified
+notice in place, move it to its exactly matched source thread, preserve its ID
+and audit origin, and retire an empty daemon thread. It never resends mail or
+reopens a resolved task. Notifications on retired empty threads follow the source.
+
 An exact RFC Message-ID plus recipient match links the notice to a staff send
 from the same mailbox within the last 30 days. New sends save this identifier
 when Zoho returns a message identifier and its original-message lookup succeeds.
