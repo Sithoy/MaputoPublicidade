@@ -165,11 +165,15 @@ def reprocess_report(message_id, raw, actor):
     }}
     message.conversation = destination
     message.save(update_fields=['conversation', 'email_headers'])
-    register_report(message, report, outbound)
-    destination.status, destination.email_stage = 'awaiting_team', 'new'
+    actionable = register_report(message, report, outbound)
+    fields = ['last_inbound_at']
+    if actionable:
+        destination.status, destination.email_stage = 'awaiting_team', 'new'
+        destination.updated_at = timezone.now()
+        fields += ['status', 'email_stage', 'updated_at']
     if not destination.last_inbound_at or destination.last_inbound_at < message.created_at:
         destination.last_inbound_at = message.created_at
-    destination.save(update_fields=['status', 'email_stage', 'last_inbound_at', 'updated_at'])
+    destination.save(update_fields=fields)
     # Retain the old thread for audit, but do not leave an empty daemon thread in the work queue.
     if old_conversation.pk != destination.pk and not old_conversation.messages.exists() and not any([
         old_conversation.client_id, old_conversation.quote_id, old_conversation.order_id, old_conversation.invoice_id,
@@ -178,6 +182,7 @@ def reprocess_report(message_id, raw, actor):
         draft = EmailDraft.objects.filter(conversation=old_conversation).first()
         if not draft or (not draft.body.strip() and not draft.attachment_ids and draft.send_state == 'idle'):
             old_conversation.status, old_conversation.email_stage = 'resolved', 'resolved'
+            old_conversation.updated_at = timezone.now()
             old_conversation.save(update_fields=['status', 'email_stage', 'updated_at'])
             from .models import PortalNotification
             PortalNotification.objects.filter(href=f'/admin/apoio?conversa={old_conversation.pk}').update(

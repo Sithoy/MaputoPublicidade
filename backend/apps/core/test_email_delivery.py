@@ -114,6 +114,8 @@ def test_original_id_in_body_is_not_a_header():
 
 @pytest.mark.django_db
 def test_reprocess_moves_same_bounce_to_source_thread_and_keeps_one_task(sent, staff_user, staff_client):
+    old_timestamp = timezone.now() - timedelta(days=2)
+    SupportConversation.objects.filter(pk=sent.conversation_id).update(updated_at=old_timestamp)
     old = SupportConversation.objects.create(channel='email', contact_email='mailer-daemon@example.net', subject='Returned mail')
     notice = SupportMessage.objects.create(conversation=old, source='email', body='Synthetic return',
         email_headers={'delivery_issue': {'kind': 'unverified', 'pending': True}})
@@ -130,6 +132,8 @@ def test_reprocess_moves_same_bounce_to_source_thread_and_keeps_one_task(sent, s
     assert notice.email_headers['delivery_issue']['matched'] is True
     assert notice.email_headers['delivery_reprocessing']['actor_id'] == staff_user.pk
     assert sent.delivery_status == 'failed'
+    sent.conversation.refresh_from_db()
+    assert sent.conversation.updated_at > old_timestamp
     assert pending_reports().count() == 1 and pending_reports().get().pk == notice.pk
     assert old.status == 'resolved' and old.email_stage == 'resolved'
     notification.refresh_from_db()
@@ -149,6 +153,28 @@ def test_reprocess_preserves_resolved_tasks_and_rejects_unauthorized_staff(sent,
     assert notice.email_headers['delivery_issue']['pending'] is False
     with pytest.raises(PermissionDenied):
         reprocess_report(notice.pk, zoho_dsn(), client_user)
+
+
+@pytest.mark.django_db
+def test_reprocess_duplicate_does_not_reopen_an_already_resolved_source(sent, staff_user):
+    with transaction.atomic():
+        prior = SupportMessage.objects.create(conversation=sent.conversation, source='email', body='Verified report')
+        register_report(prior, parse_report(zoho_dsn()), sent)
+    prior.email_headers['delivery_issue']['pending'] = False
+    prior.save(update_fields=['email_headers'])
+    old_timestamp = timezone.now() - timedelta(days=2)
+    SupportConversation.objects.filter(pk=sent.conversation_id).update(status='resolved', email_stage='resolved', updated_at=old_timestamp)
+    daemon = SupportConversation.objects.create(channel='email', subject='Daemon', contact_email='mailer-daemon@example.net')
+    duplicate = SupportMessage.objects.create(conversation=daemon, source='email', body='Unverified duplicate',
+        email_headers={'delivery_issue': {'kind': 'unverified', 'pending': True}})
+    reprocess_report(duplicate.pk, zoho_dsn(), staff_user)
+    duplicate.refresh_from_db()
+    sent.conversation.refresh_from_db()
+    assert duplicate.email_headers['delivery_issue']['pending'] is False
+    assert duplicate.email_headers['delivery_issue']['duplicate_of'] == prior.pk
+    assert sent.conversation.status == 'resolved' and sent.conversation.email_stage == 'resolved'
+    assert sent.conversation.updated_at == old_timestamp
+    assert not pending_reports().exists()
 
 
 @pytest.mark.parametrize('kind,status', [('failed', '5.1.1'), ('delayed', '4.2.2')])
