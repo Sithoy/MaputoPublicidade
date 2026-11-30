@@ -8,7 +8,13 @@ from django.utils import timezone
 
 from apps.accounts.roles import StaffRole
 from apps.core.email_connection import cipher
-from apps.core.email_delivery import match_report, parse_report, pending_reports, register_report
+from apps.core.email_delivery import (
+    match_report,
+    parse_report,
+    pending_reports,
+    register_report,
+    reprocess_report,
+)
 from apps.core.models import (
     EmailConnection,
     EmailDraft,
@@ -75,6 +81,74 @@ def sent(staff_user):
 def inbound(message_id='777'):
     return {'messageId': message_id, 'folderId': '10', 'fromAddress': 'mailer-daemon@example.net',
             'subject': 'Undelivered Mail Returned to Sender', 'receivedTime': str(int(timezone.now().timestamp() * 1000))}
+
+
+def zoho_dsn(separator='\x0b', kind='failed', status='550', identifier='<mp-send@example.com>'):
+    prefix = dsn(kind, status).split('--bounce\nContent-Type: message/rfc822', 1)[0]
+    original = separator.join(['', ' Received: by example.net;', '  synthetic transport',
+        f' Message-ID: {identifier}', ' Date: Mon, 30 Nov 2026 03:25:00 +0000',
+        ' From: atendimento@maputopublicidade.com', ' To: client@example.com',
+        ' Subject: Proposta MP-0001-2026', '', 'Synthetic body', ''])
+    return prefix + '--bounce\nContent-Type: text/rfc822\nContent-Transfer-Encoding: 7bit\n\n' + original + '\n--bounce--\n'
+
+
+@pytest.mark.parametrize('separator', ['\x0b', '\u2028', '\n', '\r\n'])
+@pytest.mark.parametrize('kind,status', [('failed', '550'), ('delayed', '450')])
+def test_zoho_smtp_codes_and_embedded_header_format(separator, kind, status):
+    report = parse_report(zoho_dsn(separator, kind, status))
+    assert report['kind'] == kind and report['status_code'] == status
+    assert report['original_message_id'] == '<mp-send@example.com>'
+    assert report['original_subject'] == 'Proposta MP-0001-2026'
+
+
+@pytest.mark.parametrize('kind,status', [('failed', '250'), ('failed', '450'), ('delayed', '550'), ('failed', '550 invalid')])
+def test_zoho_invalid_or_inconsistent_status_stays_manual(kind, status):
+    assert parse_report(zoho_dsn(kind=kind, status=status)) is None
+
+
+def test_original_id_in_body_is_not_a_header():
+    raw = zoho_dsn().replace(' Message-ID: <mp-send@example.com>\x0b', '')
+    raw = raw.replace('Synthetic body', 'Synthetic body\x0b Message-ID: <mp-send@example.com>')
+    assert parse_report(raw)['original_message_id'] == ''
+
+
+@pytest.mark.django_db
+def test_reprocess_moves_same_bounce_to_source_thread_and_keeps_one_task(sent, staff_user, staff_client):
+    old = SupportConversation.objects.create(channel='email', contact_email='mailer-daemon@example.net', subject='Returned mail')
+    notice = SupportMessage.objects.create(conversation=old, source='email', body='Synthetic return',
+        email_headers={'delivery_issue': {'kind': 'unverified', 'pending': True}})
+    notification = PortalNotification.objects.create(recipient=staff_user, title='Returned email', href=f'/admin/apoio?conversa={old.pk}')
+    count = SupportMessage.objects.count()
+    reprocess_report(notice.pk, zoho_dsn(), staff_user)
+    reprocess_report(notice.pk, zoho_dsn(), staff_user)
+    notice.refresh_from_db()
+    sent.refresh_from_db()
+    old.refresh_from_db()
+    assert SupportMessage.objects.count() == count
+    assert notice.conversation_id == sent.conversation_id
+    assert notice.email_headers['delivery_issue']['outbound_id'] == sent.pk
+    assert notice.email_headers['delivery_issue']['matched'] is True
+    assert notice.email_headers['delivery_reprocessing']['actor_id'] == staff_user.pk
+    assert sent.delivery_status == 'failed'
+    assert pending_reports().count() == 1 and pending_reports().get().pk == notice.pk
+    assert old.status == 'resolved' and old.email_stage == 'resolved'
+    notification.refresh_from_db()
+    assert notification.href == f'/admin/apoio?conversa={sent.conversation_id}'
+    page = staff_client.get('/api/support-conversations/email-failures/').data
+    assert page['count'] == 1 and page['results'][0]['conversation_id'] == sent.conversation_id
+
+
+@pytest.mark.django_db
+def test_reprocess_preserves_resolved_tasks_and_rejects_unauthorized_staff(sent, staff_user, client_user):
+    from rest_framework.exceptions import PermissionDenied
+    notice = SupportMessage.objects.create(conversation=sent.conversation, source='email', body='Notice',
+        email_headers={'delivery_issue': {'kind': 'unverified', 'pending': False, 'note': 'Already handled'}})
+    reprocess_report(notice.pk, zoho_dsn(), staff_user)
+    notice.refresh_from_db()
+    assert notice.email_headers['delivery_issue']['note'] == 'Already handled'
+    assert notice.email_headers['delivery_issue']['pending'] is False
+    with pytest.raises(PermissionDenied):
+        reprocess_report(notice.pk, zoho_dsn(), client_user)
 
 
 @pytest.mark.parametrize('kind,status', [('failed', '5.1.1'), ('delayed', '4.2.2')])
